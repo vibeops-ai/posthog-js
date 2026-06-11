@@ -1,5 +1,5 @@
 import { SURVEYS_ACTIVATED } from '../constants'
-import { Survey, SurveyEventName } from '../posthog-surveys-types'
+import { Survey, SurveyEventName, SurveySchedule } from '../posthog-surveys-types'
 import { PostHog } from '../posthog-core'
 import { SURVEY_LOGGER as logger } from './survey-utils'
 import { EventReceiver } from './event-receiver'
@@ -38,6 +38,26 @@ export class SurveyEventReceiver extends EventReceiver<Survey> {
         // Surveys have complex eligibility rules checked at display time
         // For now, we don't filter at activation time
         return false
+    }
+
+    protected _shouldConsumeActivation(event: string, itemId: string): boolean {
+        let survey: Survey | undefined
+        this._getItems((surveys) => {
+            survey = surveys.find((s) => s.id === itemId)
+        })
+
+        // A survey is repeatable when it shows on every captured trigger ("Show every time the event
+        // is captured", or an "always" schedule). Repeatable surveys are consumed when shown, so each
+        // trigger shows them once. Non-repeatable surveys stay activated until dismissed or answered,
+        // so they survive a page reload and re-display until the user actually interacts with them.
+        const hasEvents = (survey?.conditions?.events?.values?.length ?? 0) > 0
+        const repeatable =
+            survey?.schedule === SurveySchedule.Always ||
+            !!(survey?.conditions?.events?.repeatedActivation && hasEvents)
+
+        return repeatable
+            ? event === SurveyEventName.SHOWN
+            : event === SurveyEventName.DISMISSED || event === SurveyEventName.SENT
     }
 
     // Backward compatibility - keep getSurveys() as alias for getActivatedIds()

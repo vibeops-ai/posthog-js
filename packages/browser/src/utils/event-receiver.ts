@@ -51,6 +51,14 @@ export abstract class EventReceiver<T extends EventTriggerable> {
     /** Check if item is permanently ineligible (e.g. completed/dismissed). Skip adding to activated list. */
     protected abstract _isItemPermanentlyIneligible(itemId?: string): boolean
 
+    /**
+     * Whether a captured `event` should remove the already-activated `itemId` from the activated list.
+     * Most items are consumed when shown (so they only reappear when their trigger fires again).
+     * Surveys keep non-repeatable ones activated until the user dismisses or answers them, so an
+     * event-triggered survey survives a page reload and re-displays until it's actually interacted with.
+     */
+    protected abstract _shouldConsumeActivation(event: string, itemId: string): boolean
+
     private _doesEventMatchFilter(
         eventConfig: SurveyEventWithFilters | undefined,
         eventPayload?: CaptureResult
@@ -181,25 +189,15 @@ export abstract class EventReceiver<T extends EventTriggerable> {
     onEvent(event: string, eventPayload?: CaptureResult): void {
         const logger = this._getLogger()
         const activatedKey = this._getActivatedKey()
-        const shownEventName = this._getShownEventName()
 
         const existingActivatedItems: string[] = this._instance?.persistence?.props[activatedKey] || []
-        if (shownEventName === event && eventPayload && existingActivatedItems.length > 0) {
-            // remove item from activatedItems here.
-            logger.info('event matched, removing item from activated items', {
-                event,
-                eventPayload,
-                existingActivatedItems,
-            })
-            const itemId = eventPayload?.properties?.$survey_id || eventPayload?.properties?.$product_tour_id
-            if (itemId) {
-                const index = existingActivatedItems.indexOf(itemId)
-                if (index >= 0) {
-                    existingActivatedItems.splice(index, 1)
-                    this._updateActivatedItems(existingActivatedItems)
-                }
-            }
 
+        // Remove an already-activated item once a captured event consumes it (shown for most items;
+        // dismissed/answered for non-repeatable surveys, so they survive a reload until interacted with).
+        const itemId = eventPayload?.properties?.$survey_id || eventPayload?.properties?.$product_tour_id
+        if (itemId && existingActivatedItems.includes(itemId) && this._shouldConsumeActivation(event, itemId)) {
+            logger.info('event consumed activated item, removing it', { event, itemId })
+            this._updateActivatedItems(existingActivatedItems.filter((id) => id !== itemId))
             return
         }
 
